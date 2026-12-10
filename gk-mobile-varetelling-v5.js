@@ -70,7 +70,7 @@ const CSS = `
 `;
 const style=document.createElement("style");style.textContent=CSS;document.head.appendChild(style);
 const launch=document.createElement("button");launch.id="gkm-launch";launch.textContent="📷 Mobil varetelling";if(document.body)document.body.appendChild(launch);else document.addEventListener("DOMContentLoaded",()=>document.body.appendChild(launch),{once:true});
-let sb=null,modal=null,rows=[],counts=[],current=null,scanner=null,scannerRunning=false,scanArmed=false,scanPending=false,duplicatePending=false,activeRow=null,activeTarget=null,savingAdjust=false,saveError=null,saveChain=Promise.resolve(),syncTimer=null,syncRunning=false,currentReportMode="summary",lastWarning='',lastScan="",lastScanAt=0,searchTimer=null;
+let sb=null,modal=null,rows=[],counts=[],current=null,scanner=null,scannerRunning=false,scanArmed=false,scanPending=false,activeRow=null,activeTarget=null,savingAdjust=false,saveError=null,saveChain=Promise.resolve(),syncTimer=null,syncRunning=false,currentReportMode="summary",lastWarning='',lastScan="",lastScanAt=0,searchTimer=null;
 const $=id=>document.getElementById("gkm-"+id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=s=>String(s??"").trim().replace(/\s/g,"").toLowerCase();
@@ -125,10 +125,6 @@ function base(){
   </div>
   <button type="button" id="gkm-dock-scan" class="gkm-primary">Start kamera</button>
  </div>
- <div id="gkm-dock-confirm" class="gkm-hidden">
-  <div id="gkm-dock-warning">Strekkoden er allerede telt. Bekreft nytt totalantall.</div>
-  <button type="button" id="gkm-dock-cancel">Avbryt</button>
- </div>
  </div>
 </div>`;
  document.body.appendChild(modal);
@@ -137,10 +133,9 @@ function base(){
  $("reload").onclick=async()=>{await refreshList();if(current)await load(current.id);};
  $("counts").onchange=()=>load($("counts").value);
  $("start").onclick=onDockScan;$("stop").onclick=stopCamera;
- $("dock-scan").onclick=()=>duplicatePending?confirmDuplicate():onDockScan();
+ $("dock-scan").onclick=onDockScan;
  $("dock-minus").onclick=()=>changeDock(-1);
  $("dock-plus").onclick=()=>changeDock(1);
- $("dock-cancel").onclick=cancelDuplicate;
  const submitBarcode=()=>{
   const field=$("barcode");
   const code=field.value;
@@ -193,7 +188,7 @@ async function create(){
 }
 async function load(id){
  if(!(await ensureSaved())){flash("Antall er ikke lagret. Prøv igjen før du bytter telling.",true);return;}
- await stopCamera();activeRow=null;activeTarget=null;duplicatePending=false;saveError=null;saveChain=Promise.resolve();lastWarning="";
+ await stopCamera();activeRow=null;activeTarget=null;saveError=null;saveChain=Promise.resolve();lastWarning="";
  $("match").replaceChildren();
  $("read-code").textContent="";
  $("lastregistered").textContent="";
@@ -207,6 +202,7 @@ async function load(id){
  $("start").disabled=current.status!=="in_progress";$("find").disabled=current.status!=="in_progress";
  flash(`${rows.length} varelinjer klare. ${current.status==="in_progress"?"Start skanning!":"Denne tellingen er låst."}`);
  stats();report("summary");renderSearch();renderDock();renderFinalize();
+ if(pendingScan()){lastWarning="Et skann venter på lagring";renderDock();void syncNow(true);}
  }catch(e){flash("Kunne ikke laste telling: "+e.message,true);}finally{spinner(false);}
 }
 
@@ -223,7 +219,16 @@ function renderFinalize(){
  renderDock();
 }
 async function syncNow(manual=false){
- if(!current||syncRunning||scanPending||savingAdjust||duplicatePending)return;
+ if(!current||syncRunning||scanPending||savingAdjust)return;
+ const pending=pendingScan();
+ if(pending&&current.status==="in_progress"){
+  const saved=await addCount(pending.p_item_id,pending.p_delta,{retry:true});
+  if(saved==="confirm"){
+   flash("Strekkoden må bekreftes. Skann varen på nytt og velg riktig variant.",true);
+   return;
+  }
+  if(!saved)return;
+ }
  const id=current.id;syncRunning=true;
  try{
   const {data:meta,error:metaError}=await sb.from("internal_stock_counts_view")
@@ -249,7 +254,7 @@ async function syncNow(manual=false){
    const row=lookup.get(line.item_id);if(!row)continue;
    // Never change a row that the local operator is actively adjusting.
    if(activeRow?.item_id===row.item_id &&
-      (scanPending||savingAdjust||duplicatePending||num(activeTarget)!==num(activeRow.counted_quantity)))continue;
+      (scanPending||savingAdjust||num(activeTarget)!==num(activeRow.counted_quantity)))continue;
    const incoming=num(line.counted_quantity);
    if(row.counted_quantity===null||num(row.counted_quantity)!==incoming){
     if(activeRow?.item_id===row.item_id)activeTarget=incoming;
@@ -352,27 +357,50 @@ function stats(){
    'Alle varer med forventet lager men uten opptelling er inkludert som antatt 0. Ingen beholdning er endret i Quickbutik.')+'</div>';
 }
 function itemText(r){return esc(r.product_name)+(r.variant_name?" · "+esc(r.variant_name):"");}
-function itemHTML(r){
+function itemHTML(r,scanChoice=false){
  const available=current?.status==="in_progress";
  const variantDetails=[r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight]
   .filter(value=>value&&!/^variant\s+\d+$/i.test(String(value).trim()));
  const variantLabel=[...new Set(variantDetails)].join(" · ")
   ||(r.product_variant_id?"Variantopplysninger mangler":"Standard");
  return `<div class="gkm-result"><strong>${esc(r.product_name)}</strong><span class="gkm-variant">${esc(variantLabel)}</span><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
- <div class="gkm-row" style="margin-top:7px"><button data-add="${r.item_id}" ${available?"":"disabled"} class="gkm-primary">+1</button><button data-plus="${r.item_id}" ${available?"":"disabled"}>+ antall</button><button data-set="${r.item_id}" ${available?"":"disabled"}>Sett antall / nullstill</button></div></div>`;
+ <div class="gkm-row" style="margin-top:7px"><button data-add="${r.item_id}" ${available?"":"disabled"} class="gkm-primary">${scanChoice?"Tell denne · +1":"+1"}</button>${scanChoice?"":`<button data-plus="${r.item_id}" ${available?"":"disabled"}>+ antall</button><button data-set="${r.item_id}" ${available?"":"disabled"}>Sett antall / nullstill</button>`}</div></div>`;
 }
 function bindButtons(scope){
  scope.querySelectorAll("[data-add]").forEach(e=>e.onclick=()=>addCount(e.dataset.add,1));
  scope.querySelectorAll("[data-plus]").forEach(e=>e.onclick=()=>{const n=prompt("Hvor mange ekstra eksemplarer?",1);if(n!==null)addCount(e.dataset.plus,Number(n));});
  scope.querySelectorAll("[data-set]").forEach(e=>e.onclick=()=>{const r=rows.find(x=>x.item_id===e.dataset.set);const n=prompt("Sett totalt opptalt antall (0 er tillatt):",r?.counted_quantity??0);if(n!==null)setCount(e.dataset.set,Number(n));});
 }
-async function addCount(id,qty){
+function pendingScanKey(){
+ return "gkm-pending-scan:"+current.id;
+}
+function pendingScan(){
+ return JSON.parse(localStorage.getItem(pendingScanKey())||"null");
+}
+async function addCount(id,qty,{barcode=null,automatic=false,retry=false}={}){
+
  if(scanPending)return false;
  if(!Number.isInteger(qty)||qty<1||qty>1000){flash("Antallet må være et heltall mellom 1 og 1000.",true);return false;}
  scanPending=true;renderDock();
  try{
-  const {data,error}=await sb.rpc("internal_mobile_stock_add",{p_item_id:id,p_delta:qty});
-  if(error)throw error;
+  const key=pendingScanKey();
+  let pending=pendingScan();
+  if(pending&&!retry)throw new Error("Et skann venter på lagring. Trykk Synk nå.");
+  if(!pending){
+   pending={p_operation_id:crypto.randomUUID(),p_item_id:id,p_delta:qty,p_barcode:barcode,p_automatic:automatic};
+   localStorage.setItem(key,JSON.stringify(pending));
+  }
+  id=pending.p_item_id;
+  const {data,error}=await sb.rpc("internal_mobile_stock_add_once",pending);
+  if(error){
+   if(error.message?.includes("KODE_MÅ_BEKREFTES")){
+    localStorage.removeItem(key);
+    return "confirm";
+   }
+   throw error;
+  }
+  if(!data?.length)throw new Error("Databasen bekreftet ikke registreringen.");
+  localStorage.removeItem(key);
   const row=rows.find(x=>x.item_id===id);
   if(row){row.counted_quantity=Number(data?.[0]?.counted_quantity??num(row.counted_quantity)+qty);activeRow=row;activeTarget=num(row.counted_quantity);}
   lastWarning="";
@@ -380,7 +408,7 @@ async function addCount(id,qty){
   if(navigator.vibrate)navigator.vibrate(45);
   flash("");stats();renderSearch();report(currentReportMode);renderDock();
   return true;
- }catch(e){flash("IKKE lagret: "+e.message,true);return false;}
+ }catch(e){lastWarning="Lagring ikke bekreftet";flash(e.message+" Prøv Synk nå før neste skann.",true);return false;}
  finally{scanPending=false;renderDock();}
 }
 
@@ -411,7 +439,7 @@ async function setCount(id,n){
   return true;
  }catch(e){
   if(String(e.message).includes("ANTALL_ENDRET")){
-   try{await syncOne(row);if(activeRow?.item_id===row.item_id)activeTarget=duplicatePending?num(row.counted_quantity)+1:num(row.counted_quantity);}catch(_){}
+   try{await syncOne(row);if(activeRow?.item_id===row.item_id)activeTarget=num(row.counted_quantity);}catch(_){}
    lastWarning="En annen telefon endret antallet.";
   }
   flash("IKKE lagret: "+e.message,true);renderDock();return false;
@@ -426,33 +454,26 @@ function renderDock(){
  $("dock-name").textContent=hasRow?(activeRow.product_name+(activeRow.variant_name?" · "+activeRow.variant_name:"")):"Klar til skanning";
  if(hasRow)$("dock-total").textContent=String(activeTarget??num(activeRow.counted_quantity));
 
- $("dock-confirm").classList.toggle("gkm-hidden",!duplicatePending);
  $("dock-minus").disabled=scanPending||!hasRow;
  $("dock-plus").disabled=scanPending||!hasRow;
- if(duplicatePending){
-   $("dock-status").textContent="Bekreft ny total";
-   $("dock-scan").disabled=scanPending;
-   $("dock-scan").textContent="OK – lagre "+String(activeTarget)+" stk.";
-   $("dock-warning").textContent="Samme variant er telt før ("+num(activeRow?.counted_quantity)+" stk.). Bekreft totalen."; 
- }else{
-   $("dock-scan").disabled=scanPending;
-   $("dock-scan").textContent=!scannerRunning?"Start kamera":scanArmed?"Venter på kode …":"Skann neste ›";
-   $("dock-status").textContent=lastWarning|| (savingAdjust?"Lagrer antall …":scanArmed?"Hold strekkoden foran kameraet":hasRow?"Totalt lagres automatisk":"Trykk for å skanne");
- }
- if($("start")){$("start").disabled=scanPending||duplicatePending;$("start").textContent=!scannerRunning?"Start kamera":scanArmed?"Venter på kode …":"Skann neste vare";}
+ $("dock-scan").disabled=scanPending;
+ $("dock-scan").textContent=!scannerRunning?"Start kamera":scanArmed?"Venter på kode …":"Skann neste ›";
+ $("dock-status").textContent=scanPending?"Lagrer …":lastWarning||
+   (savingAdjust?"Lagrer antall …":scanArmed?"Hold strekkoden foran kameraet":hasRow?"Lagret":"Trykk for å skanne");
+ if($("start")){$("start").disabled=scanPending;$("start").textContent=!scannerRunning?"Start kamera":scanArmed?"Venter på kode …":"Skann neste vare";}
 }
 function changeDock(change){
  if(!activeRow||scanPending)return;
  activeTarget=Math.max(0,Math.min(100000,Math.trunc(num(activeTarget)+change)));
  lastWarning="";renderDock();
- if(!duplicatePending)queueDockSave();
+ queueDockSave();
 }
 
 function queueDockSave(){
- if(!activeRow||duplicatePending)return;
+ if(!activeRow)return;
  const id=activeRow.item_id;saveError=null;
  saveChain=saveChain.catch(()=>{}).then(async()=>{
-  if(!activeRow||activeRow.item_id!==id||duplicatePending)return;
+  if(!activeRow||activeRow.item_id!==id)return;
   const row=activeRow,goal=activeTarget;
   if(num(row.counted_quantity)===goal)return;
   savingAdjust=true;renderDock();
@@ -475,7 +496,11 @@ function queueDockSave(){
  });
 }
 async function ensureSaved(){
- if(!activeRow||duplicatePending)return !duplicatePending;
+ if(current&&pendingScan()){
+  flash("En registrering venter på lagring. Trykk Synk nå.",true);
+  return false;
+ }
+ if(!activeRow)return true;
  await saveChain;
  if(saveError)return false;
  if(num(activeRow.counted_quantity)!==num(activeTarget)){
@@ -484,7 +509,7 @@ async function ensureSaved(){
  return !saveError&&num(activeRow.counted_quantity)===num(activeTarget);
 }
 async function onDockScan(){
- if(scanPending||duplicatePending)return;
+ if(scanPending)return;
  if(!(await ensureSaved())){flash("Antallet er ikke lagret. Kontroller forbindelsen før neste skann.",true);return;}
  if(scannerRunning){
    activeRow=null;activeTarget=null;lastWarning="";
@@ -492,31 +517,12 @@ async function onDockScan(){
    scanArmed=true;lastWarning="";renderDock();
  }else await startCamera();
 }
-async function confirmDuplicate(){
- if(!duplicatePending||scanPending||!activeRow)return;
- const item=activeRow,target=activeTarget;
- const ok=await setCount(item.item_id,target);
- if(ok){duplicatePending=false;renderDock();}
-}
-function cancelDuplicate(){
- if(!duplicatePending)return;
- duplicatePending=false;
- if(activeRow)activeTarget=num(activeRow.counted_quantity);
- flash("Gjentatt strekkode ble ikke registrert.");renderDock();
-}
-function showDuplicateConfirm(row){
- activeRow=row;activeTarget=num(row.counted_quantity)+1;
- duplicatePending=true;scanArmed=false;lastWarning="";
- flash("");renderDock();
- if(navigator.vibrate)navigator.vibrate([75,65,75]);
-}
-
 async function findBarcode(code){
  if(scanPending||savingAdjust){
   flash("Vent på lagringsbekreftelse. Neste kode er ikke registrert.",true);
   return;
  }
- code=norm(code);if(!code||duplicatePending)return;
+ code=norm(code);if(!code)return;
  if(!current||current.status!=="in_progress")return;
  if(!(await ensureSaved())){flash("Forrige endring må lagres før neste skann.",true);return;}
  if(scanPending||savingAdjust)return;
@@ -535,12 +541,22 @@ async function findBarcode(code){
   if(navigator.vibrate)navigator.vibrate([120,80,120]);
   return;
  }
+ node.replaceChildren();
+ if(found.length===1){
+  const result=await addCount(found[0].item_id,1,{barcode:code,automatic:true});
+  if(result!=="confirm")return;
+ }
  const heading=found.length===1
   ?"Bekreft varen"
   :"Flere treff · velg riktig vare ("+found.length+")";
- node.innerHTML="<h2>"+heading+"</h2>"+found.map(itemHTML).join("");
+ node.innerHTML="<h2>"+heading+"</h2>"+found.map(row=>itemHTML(row,true)).join("");
  node.scrollTop=0; requestAnimationFrame(()=>node.scrollIntoView({block:"start",behavior:"auto"}));
  bindButtons(node);
+ node.querySelectorAll("[data-add]").forEach(button=>{
+  button.onclick=async()=>{
+   if(await addCount(button.dataset.add,1,{barcode:code})===true)node.replaceChildren();
+  };
+ });
  lastWarning="Velg varen for å registrere";
  renderDock();
 }
@@ -549,7 +565,7 @@ function renderSearch(){
  if(!q){node.innerHTML='<p class="gkm-muted">Skriv minst to tegn for å finne varer som mangler strekkode.</p>';return;}
  if(q.length<2)return;
  let list=rows.filter(r=>norm([r.product_name,r.variant_name,r.brand,...(r.barcodes||[])].join(" ")).includes(q)).slice(0,30);
- node.innerHTML=list.map(itemHTML).join("")||'<p>Ingen treff. Prøv kortere søk.</p>';bindButtons(node);
+ node.innerHTML=list.map(row=>itemHTML(row)).join("")||'<p>Ingen treff. Prøv kortere søk.</p>';bindButtons(node);
 }
 
 function report(mode){
@@ -616,7 +632,7 @@ async function startCamera(){
   await scanner.start({facingMode:"environment"},
    {fps:9,qrbox:(w,h)=>({width:Math.min(w,280),height:Math.min(h,160)}),aspectRatio:1.333},
    code=>{
-     if(!scanArmed||scanPending||duplicatePending||savingAdjust)return;
+     if(!scanArmed||scanPending||savingAdjust)return;
      scanArmed=false;findBarcode(code);renderDock();
    },()=>{});
   scannerRunning=true;renderDock();
