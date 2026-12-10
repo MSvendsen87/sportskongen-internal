@@ -70,6 +70,7 @@ const CSS = `
 `;
 const style=document.createElement("style");style.textContent=CSS;document.head.appendChild(style);
 const launch=document.createElement("button");launch.id="gkm-launch";launch.textContent="📷 Mobil varetelling";if(document.body)document.body.appendChild(launch);else document.addEventListener("DOMContentLoaded",()=>document.body.appendChild(launch),{once:true});
+let lastOperation=null;
 let sb=null,modal=null,rows=[],counts=[],current=null,scanner=null,scannerRunning=false,scanArmed=false,scanPending=false,activeRow=null,activeTarget=null,savingAdjust=false,saveError=null,saveChain=Promise.resolve(),syncTimer=null,syncRunning=false,currentReportMode="summary",lastWarning='',lastScan="",lastScanAt=0,searchTimer=null;
 const $=id=>document.getElementById("gkm-"+id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -98,17 +99,18 @@ function base(){
  <div class="gkm-muted" style="margin-top:8px">Ny telling lager øyeblikksbilde av lageret. Ingen endringer sendes til Quickbutik.</div>
  </section>
  <section id="gkm-work" class="gkm-hidden">
- <div class="gkm-card"><div id="gkm-statistics" class="gkm-stats"></div><div class="gkm-muted" style="margin-top:8px">Underveis er ikke opptalte varer ukontrollert. Ved avsluttet fulltelling regnes de som 0 i sluttrapporten, uten automatisk lagerjustering.</div></div>
+ <div class="gkm-card"><details><summary>Fremdrift</summary><div id="gkm-statistics" class="gkm-stats"></div><div class="gkm-muted" style="margin-top:8px">Underveis er ikke opptalte varer ukontrollert. Ved avsluttet fulltelling regnes de som 0 i sluttrapporten, uten automatisk lagerjustering.</div></details></div>
  <div class="gkm-card" id="gkm-scanner-card"><h2>Skann strekkode</h2><div id="gkm-reader"></div><div id="gkm-lastregistered" class="gkm-muted" aria-live="polite">Klar til telling.</div>
  <div class="gkm-row"><button id="gkm-start" class="gkm-primary">Start kamera</button><button id="gkm-stop">Stopp kamera</button></div>
- <label for="gkm-barcode">Håndskanner eller manuell strekkode</label><div class="gkm-muted">Bruk tastaturmodus med Enter etter hver kode. Vent på lagringsbekreftelse før neste skann.</div><div class="gkm-row"><input id="gkm-barcode" placeholder="EAN / strekkode" autocomplete="off" inputmode="numeric"><button id="gkm-find" class="gkm-primary">Finn</button></div>
+ <label for="gkm-barcode">Skriv inn strekkode</label><div class="gkm-row"><input id="gkm-barcode" placeholder="EAN / strekkode" autocomplete="off" inputmode="numeric"><button id="gkm-find" class="gkm-primary">Finn</button></div>
  <div id="gkm-read-code" class="gkm-muted" aria-live="polite"></div><div id="gkm-match"></div></div>
- <div class="gkm-card"><h2>Manuelt søk / varer uten strekkode</h2>
+ <div class="gkm-card"><details id="gkm-search-panel"><summary>Søk etter vare</summary>
  <input id="gkm-search" placeholder="Søk produkt, variant, farge, SKU …" autocomplete="off">
- <div id="gkm-results"></div></div>
- <div class="gkm-card"><h2>Rapport</h2><div id="gkm-reportintro" class="gkm-muted"></div>
+ <div id="gkm-results"></div></details></div>
+ <div class="gkm-card"><details id="gkm-history-panel"><summary>Siste registreringer</summary><div id="gkm-history"></div></details></div>
+ <div class="gkm-card"><details><summary>Rapport</summary><div id="gkm-reportintro" class="gkm-muted"></div>
  <div class="gkm-row" style="margin:10px 0"><button id="gkm-export" class="gkm-primary">Full rapport CSV</button><button id="gkm-exportdiff">Kun avvik CSV</button><button id="gkm-onlymissing">Ikke telt</button><button id="gkm-onlydeviation">Alle avvik</button></div>
- <div id="gkm-report"></div></div>
+ <div id="gkm-report"></div></details></div>
  <div class="gkm-card"><h2>Felles varetelling og sluttkontroll</h2>
  <div class="gkm-muted">Flere telefoner kan åpne samme telling. Endringer fra andre telefoner synkroniseres automatisk. Del gjerne lageret i områder for å unngå dobbelttelling.</div>
  <div class="gkm-row" style="margin-top:10px"><button id="gkm-sync">Synk nå</button><button id="gkm-finish" class="gkm-primary">Ferdigstill og lag sluttrapport</button><button id="gkm-reopen" class="gkm-hidden">Gjenåpne telling for retting</button></div>
@@ -116,11 +118,11 @@ function base(){
  </section></div>
  <div id="gkm-dock" class="gkm-hidden" aria-label="Skanning og antall">
  <div class="gkm-dock-inner">
- <div class="gkm-dock-head"><strong id="gkm-dock-name">Klar til skanning</strong><span id="gkm-dock-status" class="gkm-muted">Start kameraet</span></div>
+ <div class="gkm-dock-head"><strong id="gkm-dock-name">Klar til skanning</strong><span id="gkm-dock-status" class="gkm-muted">Start kameraet</span><button type="button" id="gkm-undo" class="gkm-hidden">Angre</button></div>
  <div class="gkm-dock-row">
   <div id="gkm-dock-stepper" class="gkm-stepper gkm-hidden">
    <button type="button" id="gkm-dock-minus" aria-label="Reduser totalt antall">−</button>
-   <div class="gkm-stepper-count"><small>Totalt</small><strong id="gkm-dock-total">0</strong></div>
+   <button type="button" class="gkm-stepper-count" id="gkm-edit-total"><small>Totalt</small><strong id="gkm-dock-total">0</strong></button>
    <button type="button" id="gkm-dock-plus" aria-label="Øk totalt antall">+</button>
   </div>
   <button type="button" id="gkm-dock-scan" class="gkm-primary">Start kamera</button>
@@ -134,8 +136,11 @@ function base(){
  $("counts").onchange=()=>load($("counts").value);
  $("start").onclick=onDockScan;$("stop").onclick=stopCamera;
  $("dock-scan").onclick=onDockScan;
+ $("undo").onclick=undoScan;
  $("dock-minus").onclick=()=>changeDock(-1);
  $("dock-plus").onclick=()=>changeDock(1);
+ $("edit-total").onclick=()=>{if(activeRow)editQuantity(activeRow);};
+ $("history-panel").ontoggle=()=>{if($("history-panel").open)void renderHistory();};
  const submitBarcode=()=>{
   const field=$("barcode");
   const code=field.value;
@@ -188,14 +193,14 @@ async function create(){
 }
 async function load(id){
  if(!(await ensureSaved())){flash("Antall er ikke lagret. Prøv igjen før du bytter telling.",true);return;}
- await stopCamera();activeRow=null;activeTarget=null;saveError=null;saveChain=Promise.resolve();lastWarning="";
+ await stopCamera();lastOperation=null;activeRow=null;activeTarget=null;saveError=null;saveChain=Promise.resolve();lastWarning="";
  $("match").replaceChildren();
  $("read-code").textContent="";
  $("lastregistered").textContent="";
  current=counts.find(x=>x.id===id)||null;rows=[];$("work").classList.add("gkm-hidden");renderDock();
  if(!current)return;
  try{spinner(true);let offset=0;while(true){
- const {data,error}=await sb.rpc("internal_mobile_stock_catalog_v5",{p_stock_count_id:id}).range(offset,offset+999);
+ const {data,error}=await sb.rpc("internal_mobile_stock_catalog_v6",{p_stock_count_id:id}).range(offset,offset+999);
  if(error)throw error;rows.push(...(data||[]));if(!data||data.length<1000)break;offset+=1000;if(offset>30000)throw new Error("For mange varelinjer");
  }
  $("counts").value=id;$("work").classList.remove("gkm-hidden");
@@ -241,7 +246,7 @@ async function syncNow(manual=false){
   }
   const remote=[];let off=0;
   while(true){
-   const {data,error}=await sb.rpc("internal_mobile_stock_sync",{p_stock_count_id:id}).range(off,off+999);
+   const {data,error}=await sb.rpc("internal_mobile_stock_sync_v6",{p_stock_count_id:id}).range(off,off+999);
    if(error)throw error;
    remote.push(...(data||[]));
    if(!data||data.length<1000)break;
@@ -255,8 +260,8 @@ async function syncNow(manual=false){
    // Never change a row that the local operator is actively adjusting.
    if(activeRow?.item_id===row.item_id &&
       (scanPending||savingAdjust||num(activeTarget)!==num(activeRow.counted_quantity)))continue;
-   const incoming=num(line.counted_quantity);
-   if(row.counted_quantity===null||num(row.counted_quantity)!==incoming){
+   const incoming=line.counted_quantity===null?null:num(line.counted_quantity);
+   if(row.counted_quantity!==incoming){
     if(activeRow?.item_id===row.item_id)activeTarget=incoming;
     row.counted_quantity=incoming;changed++;
    }
@@ -359,17 +364,23 @@ function stats(){
 function itemText(r){return esc(r.product_name)+(r.variant_name?" · "+esc(r.variant_name):"");}
 function itemHTML(r,scanChoice=false){
  const available=current?.status==="in_progress";
- const variantDetails=[r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight]
+ const variantDetails=[r.variant_options,r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight]
   .filter(value=>value&&!/^variant\s+\d+$/i.test(String(value).trim()));
  const variantLabel=[...new Set(variantDetails)].join(" · ")
   ||(r.product_variant_id?"Variantopplysninger mangler":"Standard");
- return `<div class="gkm-result"><strong>${esc(r.product_name)}</strong><span class="gkm-variant">${esc(variantLabel)}</span><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
+ const image=/^https:\/\//i.test(r.image_url||"")
+  ?`<img src="${esc(r.image_url)}" alt="" width="48" height="48" loading="lazy" style="float:right;object-fit:contain">`
+  :"";
+ return `<div class="gkm-result">${image}<strong>${esc(r.product_name)}</strong><span class="gkm-variant">${esc(variantLabel)}</span><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
  <div class="gkm-row" style="margin-top:7px"><button data-add="${r.item_id}" ${available?"":"disabled"} class="gkm-primary">${scanChoice?"Tell denne · +1":"+1"}</button>${scanChoice?"":`<button data-plus="${r.item_id}" ${available?"":"disabled"}>+ antall</button><button data-set="${r.item_id}" ${available?"":"disabled"}>Sett antall / nullstill</button>`}</div></div>`;
 }
 function bindButtons(scope){
  scope.querySelectorAll("[data-add]").forEach(e=>e.onclick=()=>addCount(e.dataset.add,1));
  scope.querySelectorAll("[data-plus]").forEach(e=>e.onclick=()=>{const n=prompt("Hvor mange ekstra eksemplarer?",1);if(n!==null)addCount(e.dataset.plus,Number(n));});
- scope.querySelectorAll("[data-set]").forEach(e=>e.onclick=()=>{const r=rows.find(x=>x.item_id===e.dataset.set);const n=prompt("Sett totalt opptalt antall (0 er tillatt):",r?.counted_quantity??0);if(n!==null)setCount(e.dataset.set,Number(n));});
+ scope.querySelectorAll("[data-set]").forEach(button=>button.onclick=()=>{
+  const row=rows.find(item=>item.item_id===button.dataset.set);
+  if(row)editQuantity(row);
+ });
 }
 function pendingScanKey(){
  return "gkm-pending-scan:"+current.id;
@@ -401,12 +412,14 @@ async function addCount(id,qty,{barcode=null,automatic=false,retry=false}={}){
   }
   if(!data?.length)throw new Error("Databasen bekreftet ikke registreringen.");
   localStorage.removeItem(key);
+  lastOperation=pending.p_operation_id;
   const row=rows.find(x=>x.item_id===id);
   if(row){row.counted_quantity=Number(data?.[0]?.counted_quantity??num(row.counted_quantity)+qty);activeRow=row;activeTarget=num(row.counted_quantity);}
   lastWarning="";
   if($("lastregistered"))$("lastregistered").textContent="Registrert: "+(row?.product_name||"Vare")+" · "+num(row?.counted_quantity)+" stk. totalt";
   if(navigator.vibrate)navigator.vibrate(45);
   flash("");stats();renderSearch();report(currentReportMode);renderDock();
+  if($("history-panel").open)void renderHistory();
   return true;
  }catch(e){lastWarning="Lagring ikke bekreftet";flash(e.message+" Prøv Synk nå før neste skann.",true);return false;}
  finally{scanPending=false;renderDock();}
@@ -421,21 +434,50 @@ async function syncOne(row){
  row.counted_quantity=line.counted_quantity===null?null:num(line.counted_quantity);
  return true;
 }
+function editQuantity(row){
+ const answer=prompt(row.product_name+(row.variant_name?" · "+row.variant_name:"")+
+  "\nOppgi totalt antall (0 er tillatt). Tøm feltet for å merke varen som ikke telt.",row.counted_quantity??"");
+ if(answer!==null)setCount(row.item_id,answer.trim()===""?null:Number(answer));
+}
+async function renderHistory(){
+ const countId=current?.id;
+ if(!countId||!$("history"))return;
+ const {data,error}=await sb.rpc("internal_mobile_stock_history",{p_stock_count_id:countId});
+ if(current?.id!==countId||!$("history"))return;
+ const node=$("history");
+ if(error){node.textContent=error.message;return;}
+ node.replaceChildren();
+ for(const entry of data||[]){
+  const row=rows.find(item=>item.item_id===entry.item_id);
+  if(!row)continue;
+  const button=document.createElement("button");
+  button.type="button";
+  button.textContent=new Date(entry.changed_at).toLocaleTimeString("nb-NO",{timeZone:"Europe/Oslo"})+
+   " · "+row.product_name+(row.variant_options?" · "+row.variant_options:row.variant_name?" · "+row.variant_name:"")+
+   (entry.barcode?" · "+entry.barcode:"")+" · "+(entry.before_quantity??"ikke telt")+" → "+(entry.after_quantity??"ikke telt");
+  button.style.cssText="display:block;width:100%;text-align:left;margin:6px 0";
+  button.disabled=current.status!=="in_progress";
+  button.onclick=()=>editQuantity(row);
+  node.appendChild(button);
+ }
+ if(!node.childElementCount)node.textContent="Ingen registreringer ennå.";
+}
 async function setCount(id,n){
- if(scanPending)return false;
- if(!Number.isInteger(n)||n<0||n>100000){flash("Antallet må være et heltall fra 0 til 100000.",true);return false;}
+ if(scanPending||savingAdjust||pendingScan())return false;
+ if(n!==null&&(!Number.isInteger(n)||n<0||n>100000)){flash("Antallet må være et heltall fra 0 til 100000.",true);return false;}
  const row=rows.find(x=>x.item_id===id);
  if(!row){flash("Varen finnes ikke i denne tellingen.",true);return false;}
  scanPending=true;renderDock();
  try{
-  const {data,error}=await sb.rpc("internal_mobile_stock_set_if_match",{
+  const {data,error}=await sb.rpc("internal_mobile_stock_correct",{
    p_item_id:id,p_expected_counted:row.counted_quantity,p_counted_quantity:n
   });
   if(error)throw error;
-  row.counted_quantity=num(data?.[0]?.counted_quantity??n);activeRow=row;activeTarget=n;
+  row.counted_quantity=data?.[0]?.counted_quantity??n;activeRow=row;activeTarget=n;
   lastWarning="";
-  if($("lastregistered"))$("lastregistered").textContent="Registrert: "+row.product_name+" · "+n+" stk. totalt";
+  if($("lastregistered"))$("lastregistered").textContent="Registrert: "+row.product_name+" · "+(n===null?"ikke telt":n+" stk. totalt");
   flash("");stats();renderSearch();report(currentReportMode);renderDock();
+  if($("history-panel").open)void renderHistory();
   return true;
  }catch(e){
   if(String(e.message).includes("ANTALL_ENDRET")){
@@ -445,14 +487,33 @@ async function setCount(id,n){
   flash("IKKE lagret: "+e.message,true);renderDock();return false;
  }finally{scanPending=false;renderDock();}
 }
+async function undoScan(){
+ if(!current||scanPending||savingAdjust||!lastOperation||pendingScan())return;
+ scanPending=true;renderDock();
+ try{
+  const {data,error}=await sb.rpc("internal_mobile_stock_undo",{p_operation_id:lastOperation});
+  if(error)throw error;
+  const result=data?.[0];
+  const row=rows.find(item=>item.item_id===result?.item_id);
+  if(!row)throw new Error("Fant ikke varelinjen");
+  row.counted_quantity=result.counted_quantity;
+  activeRow=row;activeTarget=row.counted_quantity;lastOperation=null;lastWarning="";
+  $("lastregistered").textContent="Angret skann av "+row.product_name;
+  stats();renderSearch();report(currentReportMode);
+  if($("history-panel").open)void renderHistory();
+ }catch(e){flash(e.message,true);}
+ finally{scanPending=false;renderDock();}
+}
 function renderDock(){
  const dock=$("dock");if(!dock)return;
  const ready=!!current&&current.status==="in_progress";
  dock.classList.toggle("gkm-hidden",!ready);if(!ready)return;
  const hasRow=!!activeRow;
+ $("undo").classList.toggle("gkm-hidden",!lastOperation);
+ $("undo").disabled=scanPending||savingAdjust;
  $("dock-stepper").classList.toggle("gkm-hidden",!hasRow);
  $("dock-name").textContent=hasRow?(activeRow.product_name+(activeRow.variant_name?" · "+activeRow.variant_name:"")):"Klar til skanning";
- if(hasRow)$("dock-total").textContent=String(activeTarget??num(activeRow.counted_quantity));
+ if(hasRow)$("dock-total").textContent=String(activeTarget??activeRow.counted_quantity??"—");
 
  $("dock-minus").disabled=scanPending||!hasRow;
  $("dock-plus").disabled=scanPending||!hasRow;
@@ -536,7 +597,8 @@ async function findBarcode(code){
  flash("");
  if(!found.length){
   lastWarning="Ukjent strekkode";
-  node.innerHTML='<div class="gkm-result"><strong>Strekkoden finnes ikke.</strong><div class="gkm-muted">Søk opp varen manuelt nedenfor.</div></div>';
+  node.innerHTML='<div class="gkm-result"><strong>Strekkoden finnes ikke.</strong><div class="gkm-muted">Søk opp varen manuelt nedenfor.</div><button type="button" id="gkm-open-search">Søk etter vare</button></div>';
+  $("open-search").onclick=()=>{$("search-panel").open=true;$("search").focus();};
   flash("Ukjent strekkode: "+code,true);renderDock();
   if(navigator.vibrate)navigator.vibrate([120,80,120]);
   return;
