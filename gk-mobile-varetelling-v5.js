@@ -364,9 +364,12 @@ function stats(){
 function itemText(r){return esc(r.product_name)+(r.variant_name?" · "+esc(r.variant_name):"");}
 function itemHTML(r,scanChoice=false){
  const available=current?.status==="in_progress";
- const variantDetails=[r.variant_options,r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight]
+ const variantDetails=(r.variant_options
+  ?[r.variant_options]
+  :[r.color,r.colour,r.variant_color,...(r.variant_name||"").split(" · ")])
+  .concat(r.weight,r.variant_weight)
   .filter(value=>value&&!/^variant\s+\d+$/i.test(String(value).trim()));
- const variantLabel=[...new Set(variantDetails)].join(" · ")
+ const variantLabel=[...new Map(variantDetails.map(value=>[String(value).toLocaleLowerCase("nb-NO"),value])).values()].join(" · ")
   ||(r.product_variant_id?"Variantopplysninger mangler":"Standard");
  const image=/^https:\/\//i.test(r.image_url||"")
   ?`<img src="${esc(r.image_url)}" alt="" width="48" height="48" loading="lazy" style="float:right;object-fit:contain">`
