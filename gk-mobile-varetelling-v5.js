@@ -58,6 +58,12 @@ const CSS = `
 #gkm-overlay #gkm-dock-cancel{font-size:12px;padding:4px 10px;min-height:33px;flex-shrink:0}
 @media(max-width:540px){#gkm-overlay #gkm-scanner-card{padding:8px}#gkm-overlay #gkm-scanner-card h2{margin:2px 0 6px}#gkm-overlay #gkm-reader video{max-height:25dvh}#gkm-overlay #gkm-dock{padding:8px 9px calc(8px + env(safe-area-inset-bottom))}}
 @media(max-width:540px){#gkm-overlay .gkm-wrap{padding:12px 10px 60px}#gkm-overlay .gkm-card{padding:12px}#gkm-overlay .gkm-stats{grid-template-columns:repeat(3,minmax(0,1fr))}#gkm-overlay .gkm-stat{font-size:11px;padding:9px 3px}}
+
+#gkm-overlay #gkm-match:has(.gkm-result){max-height:42dvh;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding:4px 6px 12px;scrollbar-width:auto}
+#gkm-overlay #gkm-scanner-card:has(#gkm-match .gkm-result){position:relative;top:auto}
+#gkm-overlay .gkm-wrap{padding-bottom:calc(210px + env(safe-area-inset-bottom))!important}
+#gkm-overlay .gkm-variant{display:block;font-size:17px;font-weight:800;color:#153d2c;overflow-wrap:anywhere}
+#gkm-overlay #gkm-match .gkm-result{padding:12px 4px}
 `;
 const style=document.createElement("style");style.textContent=CSS;document.head.appendChild(style);
 const launch=document.createElement("button");launch.id="gkm-launch";launch.textContent="📷 Mobil varetelling";if(document.body)document.body.appendChild(launch);else document.addEventListener("DOMContentLoaded",()=>document.body.appendChild(launch),{once:true});
@@ -334,7 +340,7 @@ function stats(){
 function itemText(r){return esc(r.product_name)+(r.variant_name?" · "+esc(r.variant_name):"");}
 function itemHTML(r){
  const available=current?.status==="in_progress";
- return `<div class="gkm-result"><strong>${itemText(r)}</strong><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
+ return `<div class="gkm-result"><strong>${esc(r.product_name)}</strong><span class="gkm-variant">${esc([r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight,r.variant_sku||r.sku].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join(" · ")||"Standard")}</span><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
  <div class="gkm-row" style="margin-top:7px"><button data-add="${r.item_id}" ${available?"":"disabled"} class="gkm-primary">+1</button><button data-plus="${r.item_id}" ${available?"":"disabled"}>+ antall</button><button data-set="${r.item_id}" ${available?"":"disabled"}>Sett antall / nullstill</button></div></div>`;
 }
 function bindButtons(scope){
@@ -513,7 +519,8 @@ async function findBarcode(code){
   finally{scanPending=false;renderDock();}
   return;
  }
- node.innerHTML='<h2>Flere treff – velg riktig variant</h2>'+found.map(itemHTML).join("");
+ node.innerHTML='<h2>Flere treff – velg riktig variant ( '+found.length+' )</h2><div class="gkm-muted">Bla ned for alle varianter</div>'+found.map(itemHTML).join("");
+ node.scrollTop=0; requestAnimationFrame(()=>node.scrollIntoView({block:"start",behavior:"auto"}));
  bindButtons(node);
  lastWarning="Flere treff – velg variant nedenfor";
  flash("Flere varer bruker samme kode. Velg riktig variant i listen. Ingen antall er lagt til.",true);renderDock();
