@@ -61,6 +61,9 @@ const CSS = `
 
 #gkm-overlay #gkm-match:has(.gkm-result){max-height:42dvh;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding:4px 6px 12px;scrollbar-width:auto}
 #gkm-overlay #gkm-scanner-card:has(#gkm-match .gkm-result){position:relative;top:auto}
+#gkm-overlay #gkm-scanner-card:has(#gkm-match .gkm-result) #gkm-reader{display:none}
+#gkm-overlay #gkm-match button{min-height:48px}
+#gkm-overlay #gkm-read-code{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #gkm-overlay .gkm-wrap{padding-bottom:calc(210px + env(safe-area-inset-bottom))!important}
 #gkm-overlay .gkm-variant{display:block;font-size:17px;font-weight:800;color:#153d2c;overflow-wrap:anywhere}
 #gkm-overlay #gkm-match .gkm-result{padding:12px 4px}
@@ -191,6 +194,9 @@ async function create(){
 async function load(id){
  if(!(await ensureSaved())){flash("Antall er ikke lagret. Prøv igjen før du bytter telling.",true);return;}
  await stopCamera();activeRow=null;activeTarget=null;duplicatePending=false;saveError=null;saveChain=Promise.resolve();lastWarning="";
+ $("match").replaceChildren();
+ $("read-code").textContent="";
+ $("lastregistered").textContent="";
  current=counts.find(x=>x.id===id)||null;rows=[];$("work").classList.add("gkm-hidden");renderDock();
  if(!current)return;
  try{spinner(true);let offset=0;while(true){
@@ -348,7 +354,11 @@ function stats(){
 function itemText(r){return esc(r.product_name)+(r.variant_name?" · "+esc(r.variant_name):"");}
 function itemHTML(r){
  const available=current?.status==="in_progress";
- return `<div class="gkm-result"><strong>${esc(r.product_name)}</strong><span class="gkm-variant">${esc([r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight,r.variant_sku||r.sku].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join(" · ")||"Standard")}</span><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
+ const variantDetails=[r.color,r.colour,r.variant_color,r.variant_name,r.weight,r.variant_weight]
+  .filter(value=>value&&!/^variant\s+\d+$/i.test(String(value).trim()));
+ const variantLabel=[...new Set(variantDetails)].join(" · ")
+  ||(r.product_variant_id?"Variantopplysninger mangler":"Standard");
+ return `<div class="gkm-result"><strong>${esc(r.product_name)}</strong><span class="gkm-variant">${esc(variantLabel)}</span><div class="gkm-muted">${esc(r.brand||"")} · System: ${num(r.expected_quantity)} · Opptalt: ${r.counted_quantity===null?"ikke telt":num(r.counted_quantity)} · ${esc((r.barcodes||[]).join(", "))}</div>
  <div class="gkm-row" style="margin-top:7px"><button data-add="${r.item_id}" ${available?"":"disabled"} class="gkm-primary">+1</button><button data-plus="${r.item_id}" ${available?"":"disabled"}>+ antall</button><button data-set="${r.item_id}" ${available?"":"disabled"}>Sett antall / nullstill</button></div></div>`;
 }
 function bindButtons(scope){
@@ -517,6 +527,7 @@ async function findBarcode(code){
  $("lastregistered").textContent="";
  const found=rows.filter(r=>(r.barcodes||[]).some(b=>norm(b)===code));
  const node=$("match");
+ flash("");
  if(!found.length){
   lastWarning="Ukjent strekkode";
   node.innerHTML='<div class="gkm-result"><strong>Strekkoden finnes ikke.</strong><div class="gkm-muted">Søk opp varen manuelt nedenfor.</div></div>';
@@ -524,21 +535,14 @@ async function findBarcode(code){
   if(navigator.vibrate)navigator.vibrate([120,80,120]);
   return;
  }
- if(found.length===1){
-  const row=found[0];
-  node.innerHTML="";
-  const saved=await addCount(row.item_id,1);
-  if(!saved){
-   node.innerHTML=itemHTML(row);
-   bindButtons(node);
-  }
-  return;
- }
- node.innerHTML='<h2>Flere treff – velg riktig variant ( '+found.length+' )</h2><div class="gkm-muted">Bla ned for alle varianter</div>'+found.map(itemHTML).join("");
+ const heading=found.length===1
+  ?"Bekreft varen"
+  :"Flere treff · velg riktig vare ("+found.length+")";
+ node.innerHTML="<h2>"+heading+"</h2>"+found.map(itemHTML).join("");
  node.scrollTop=0; requestAnimationFrame(()=>node.scrollIntoView({block:"start",behavior:"auto"}));
  bindButtons(node);
- lastWarning="Flere treff – velg variant nedenfor";
- flash("Flere varer bruker samme kode. Velg riktig variant i listen. Ingen antall er lagt til.",true);renderDock();
+ lastWarning="Velg varen for å registrere";
+ renderDock();
 }
 function renderSearch(){
  const q=norm($("search").value);const node=$("results");
