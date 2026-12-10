@@ -98,8 +98,8 @@ function base(){
  <div class="gkm-card"><div id="gkm-statistics" class="gkm-stats"></div><div class="gkm-muted" style="margin-top:8px">Underveis er ikke opptalte varer ukontrollert. Ved avsluttet fulltelling regnes de som 0 i sluttrapporten, uten automatisk lagerjustering.</div></div>
  <div class="gkm-card" id="gkm-scanner-card"><h2>Skann strekkode</h2><div id="gkm-reader"></div><div id="gkm-lastregistered" class="gkm-muted" aria-live="polite">Klar til telling.</div>
  <div class="gkm-row"><button id="gkm-start" class="gkm-primary">Start kamera</button><button id="gkm-stop">Stopp kamera</button></div>
- <label for="gkm-barcode">Eller tast inn strekkode</label><div class="gkm-row"><input id="gkm-barcode" placeholder="EAN / strekkode" autocomplete="off" inputmode="numeric"><button id="gkm-find" class="gkm-primary">Finn</button></div>
- <div id="gkm-match"></div></div>
+ <label for="gkm-barcode">Håndskanner eller manuell strekkode</label><div class="gkm-muted">Bruk tastaturmodus med Enter etter hver kode. Vent på lagringsbekreftelse før neste skann.</div><div class="gkm-row"><input id="gkm-barcode" placeholder="EAN / strekkode" autocomplete="off" inputmode="numeric"><button id="gkm-find" class="gkm-primary">Finn</button></div>
+ <div id="gkm-read-code" class="gkm-muted" aria-live="polite"></div><div id="gkm-match"></div></div>
  <div class="gkm-card"><h2>Manuelt søk / varer uten strekkode</h2>
  <input id="gkm-search" placeholder="Søk produkt, variant, farge, SKU …" autocomplete="off">
  <div id="gkm-results"></div></div>
@@ -138,8 +138,16 @@ function base(){
  $("dock-minus").onclick=()=>changeDock(-1);
  $("dock-plus").onclick=()=>changeDock(1);
  $("dock-cancel").onclick=cancelDuplicate;
- $("find").onclick=()=>findBarcode($("barcode").value);
- $("barcode").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();findBarcode(e.target.value);}};
+ const submitBarcode=()=>{
+  const field=$("barcode");
+  const code=field.value;
+  field.value="";
+  findBarcode(code);
+ };
+ $("find").onclick=submitBarcode;
+ $("barcode").onkeydown=e=>{
+  if(e.key==="Enter"&&!e.isComposing){e.preventDefault();submitBarcode();}
+ };
  $("search").oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(renderSearch,150);};
  $("export").onclick=()=>exportCSV(false);
  $("exportdiff").onclick=()=>exportCSV(true);
@@ -469,6 +477,8 @@ async function onDockScan(){
  if(scanPending||duplicatePending)return;
  if(!(await ensureSaved())){flash("Antallet er ikke lagret. Kontroller forbindelsen før neste skann.",true);return;}
  if(scannerRunning){
+   activeRow=null;activeTarget=null;lastWarning="";
+   $("lastregistered").textContent="";$("read-code").textContent="";$("match").replaceChildren();
    scanArmed=true;lastWarning="";renderDock();
  }else await startCamera();
 }
@@ -492,9 +502,20 @@ function showDuplicateConfirm(row){
 }
 
 async function findBarcode(code){
- code=norm(code);if(!code||duplicatePending||scanPending)return;
+ if(scanPending||savingAdjust){
+  flash("Vent på lagringsbekreftelse. Neste kode er ikke registrert.",true);
+  return;
+ }
+ code=norm(code);if(!code||duplicatePending)return;
+ if(!current||current.status!=="in_progress")return;
+ if(!(await ensureSaved())){flash("Forrige endring må lagres før neste skann.",true);return;}
+ if(scanPending||savingAdjust)return;
+ activeRow=null;
+ activeTarget=null;
+ lastWarning="";
+ $("read-code").textContent="Lest strekkode: "+code;
+ $("lastregistered").textContent="";
  const found=rows.filter(r=>(r.barcodes||[]).some(b=>norm(b)===code));
- $("barcode").value="";
  const node=$("match");
  if(!found.length){
   lastWarning="Ukjent strekkode";
@@ -505,18 +526,12 @@ async function findBarcode(code){
  }
  if(found.length===1){
   const row=found[0];
-  node.innerHTML='<div class="gkm-muted" style="margin-top:8px">Siste vare vises nederst på skjermen.</div>';
-  scanPending=true;renderDock();
-  try{
-   const {data,error}=await sb.rpc("internal_mobile_stock_line",{p_item_id:row.item_id});
-   if(error)throw error;
-   if(!data?.length)throw new Error("Varen finnes ikke lenger i denne tellingen.");
-   row.counted_quantity=data[0].counted_quantity===null?null:num(data[0].counted_quantity);
-   scanPending=false;
-   if(row.counted_quantity!==null)showDuplicateConfirm(row);
-   else {lastWarning="";flash("");await addCount(row.item_id,1);}
-  }catch(e){lastWarning="Skanningen ble ikke lagret.";flash("Kunne ikke kontrollere strekkoden: "+e.message,true);}
-  finally{scanPending=false;renderDock();}
+  node.innerHTML="";
+  const saved=await addCount(row.item_id,1);
+  if(!saved){
+   node.innerHTML=itemHTML(row);
+   bindButtons(node);
+  }
   return;
  }
  node.innerHTML='<h2>Flere treff – velg riktig variant ( '+found.length+' )</h2><div class="gkm-muted">Bla ned for alle varianter</div>'+found.map(itemHTML).join("");
